@@ -164,6 +164,8 @@ def test_valid_base_urls_are_accepted(
         "http://localhost:8000#",
         "http://localhost:8000?debug=true#section",
         "http://[::1",
+        "http://user:password@localhost:8000",
+        "http://admin@localhost:8000",
     ],
 )
 def test_invalid_base_urls_are_rejected_without_echoing_the_url(

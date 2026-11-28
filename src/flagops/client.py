@@ -13,6 +13,7 @@ from flagops.config import FlagOpsConfig
 from flagops.models import FeatureState, FeatureStatePage
 
 DEFAULT_TIMEOUT_SECONDS = 10.0
+DEFAULT_MAX_PAGES = 100
 
 
 class FlagsmithClientError(RuntimeError):
@@ -43,6 +44,7 @@ class FlagsmithClient:
         config: FlagOpsConfig,
         *,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        max_pages: int = DEFAULT_MAX_PAGES,
         http_client: httpx.Client | None = None,
     ) -> None:
         if isinstance(timeout_seconds, bool) or not isinstance(
@@ -58,8 +60,12 @@ class FlagsmithClient:
         if not timeout_is_finite or timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be a finite value greater than zero.")
 
+        if not isinstance(max_pages, int) or isinstance(max_pages, bool) or max_pages < 1:
+            raise ValueError("max_pages must be a positive integer.")
+
         self._config = config
         self._timeout_seconds = timeout_seconds
+        self._max_pages = max_pages
         self._owns_http_client = http_client is None
         if http_client is not None:
             self._http = http_client
@@ -107,6 +113,7 @@ class FlagsmithClient:
         seen_pages: set[
             tuple[tuple[str, str | None, int], str, tuple[tuple[str, str], ...]]
         ] = set()
+        pages_fetched = 0
 
         while True:
             page_key = self._canonical_page_key(current_url, params=params)
@@ -115,10 +122,16 @@ class FlagsmithClient:
             seen_pages.add(page_key)
 
             page = self._get_page(current_url, params=params)
+            pages_fetched += 1
             feature_states.extend(page.results)
 
             if page.next is None:
                 return feature_states
+
+            if pages_fetched >= self._max_pages:
+                raise FlagsmithResponseError(
+                    f"Flagsmith pagination exceeded the page limit ({self._max_pages})."
+                )
 
             current_url = self._validated_pagination_url(
                 current_url=current_url,

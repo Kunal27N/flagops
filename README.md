@@ -24,6 +24,16 @@ of evaluating a flag for a runtime, identity, or segment.
 
 - `flagops diff development production` fetches persisted feature states from
   both environments and compares them by numeric feature ID.
+- `flagops diff development production --fail-on-diff` fails with exit code 2
+  if any feature states differ or are missing.
+- `flagops diff development production --policy flagops-policy.toml` accepts
+  explicitly documented differences and fails on unexpected differences or stale
+  policy rules.
+- `--format json` produces machine-readable JSON output on stdout for all three
+  modes. Rich formatting, progress messages, and banners are suppressed. Errors
+  go to stderr.
+- `--format table` (the default) renders a Rich comparison table and summary.
+- `--fail-on-diff` and `--policy` are mutually exclusive.
 - Environment aliases are case-insensitive; surrounding whitespace is trimmed.
 - Arguments must appear in that order: Development, then Production.
 - Output distinguishes Matching, Different, Missing in Development, and Missing
@@ -33,10 +43,12 @@ of evaluating a flag for a runtime, identity, or segment.
   the process environment.
 - `flagops --version` prints the installed package version.
 - The client uses read-only HTTP `GET` requests and handles paginated results.
+- Pagination is bounded by a configurable page limit (default: 100 pages).
+- Base URLs containing username/password userinfo are rejected.
 
-Differences are comparison results, not command failures. A completed
-comparison exits 0 even when features differ, are missing, or both environments
-are empty.
+Differences are comparison results, not command failures (in comparison mode).
+A completed comparison exits 0 even when features differ, are missing, or both
+environments are empty.
 
 ## Architecture
 
@@ -45,11 +57,13 @@ The package lives in `src/flagops/`. The console entry point is
 
 | Module | Responsibility |
 | --- | --- |
-| `cli.py` | Typer commands, alias ordering, client orchestration, errors, and Rich output. |
+| `cli.py` | Typer commands, alias ordering, client orchestration, format/mode dispatch, errors, and Rich output. |
 | `config.py` | Environment-based configuration, URL validation, alias normalization, and secret handling. |
-| `client.py` | Read-only Flagsmith Management API requests, response validation, pagination, and safe client errors. |
+| `client.py` | Read-only Flagsmith Management API requests, response validation, bounded pagination, and safe client errors. |
 | `models.py` | Pydantic models for feature-state and paginated API responses. |
 | `diff.py` | Pure comparison of environment-default states and status summaries. |
+| `output.py` | Stable JSON serialization for comparison results, independent of Rich formatting. |
+| `policy.py` | TOML policy file loading, structural validation, and rule-matching engine. |
 
 ## Comparison workflow and semantics
 
@@ -151,6 +165,26 @@ Compare Development against Production:
 flagops diff development production
 ```
 
+Fail if any differences exist (strict validation):
+
+```bash
+flagops diff development production --fail-on-diff
+```
+
+Policy-based validation (accepts documented differences):
+
+```bash
+flagops diff development production --policy flagops-policy.toml
+```
+
+Machine-readable JSON output (works with all three modes):
+
+```bash
+flagops diff development production --format json
+flagops diff development production --fail-on-diff --format json
+flagops diff development production --policy flagops-policy.toml --format json
+```
+
 Override the base URL for one invocation:
 
 ```bash
@@ -163,6 +197,78 @@ Show help or the installed package version (`0.1.0`):
 flagops --help
 flagops --version
 ```
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Comparison completed; or strict/policy validation passed. |
+| 1 | Configuration, API, comparison, or policy parsing error. |
+| 2 | Strict validation: differences found. Policy validation: unexpected differences or stale rules. |
+
+## Policy file format
+
+Create a TOML file declaring expected differences:
+
+```toml
+version = 1
+
+[[expected_differences]]
+feature_id = 101
+development = "enabled"
+production = "disabled"
+reason = "Beta rollout is restricted to Development"
+
+[[expected_differences]]
+feature_id = 205
+development = "enabled"
+production = "missing"
+reason = "Feature is not registered in Production yet"
+```
+
+Valid state values are `enabled`, `disabled`, and `missing`. Each rule requires
+a non-empty `reason`. Duplicate feature IDs, unknown fields, and unsupported
+versions are rejected. A rule with no corresponding actual difference is
+reported as stale and fails validation.
+
+## JSON output schema
+
+The `--format json` output is a single JSON object:
+
+```json
+{
+  "schema_version": "1",
+  "flagops_version": "0.1.0",
+  "source": "development",
+  "target": "production",
+  "validation_mode": "comparison",
+  "summary": {
+    "total": 2,
+    "matching": 1,
+    "different": 1,
+    "missing_in_development": 0,
+    "missing_in_production": 0
+  },
+  "comparisons": [
+    {
+      "feature_id": 101,
+      "development": "enabled",
+      "production": "enabled",
+      "status": "matching"
+    },
+    {
+      "feature_id": 202,
+      "development": "enabled",
+      "production": "disabled",
+      "status": "different"
+    }
+  ]
+}
+```
+
+`validation_result` (`"passed"` or `"failed"`) is added in strict and policy
+modes. In policy mode, `stale_rule_feature_ids` and
+`unexpected_difference_feature_ids` are always present, even when empty.
 
 ## Example output
 
@@ -226,10 +332,26 @@ run:
 .venv/bin/python -m pytest
 ```
 
-The project currently has **146 passing automated tests** covering models,
-configuration, the Flagsmith client, comparison semantics, and CLI behavior.
+The current test suite contains **254 passing automated tests** covering models,
+configuration, the Flagsmith client, pagination, comparison semantics, CLI
+behavior, JSON output, strict validation, and policy-based validation.
 Tests use deterministic fixtures and mocked HTTP/client behavior rather than
 real API credentials or a local Flagsmith server.
+
+## Continuous integration
+
+A GitHub Actions workflow (`.github/workflows/ci.yml`) runs the full test suite
+automatically on every push to `main` and on every pull request targeting
+`main`. The workflow uses `ubuntu-latest` with Python 3.12, installs the package
+and its development dependencies with `pip install -e ".[dev]"`, and executes
+the tests with `python -m pytest -v`. The workflow runs with read-only
+repository permissions.
+
+The workflow configuration is included in the repository, but its
+execution on GitHub has not yet been independently verified. Once a push or pull
+request triggers it, the status will be visible at:
+
+<https://github.com/Kunal27N/flagops/actions/workflows/ci.yml>
 
 ## Roadmap
 

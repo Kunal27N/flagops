@@ -88,6 +88,8 @@ class FlagOpsConfig(BaseModel):
             or not parts.hostname
             or not _has_valid_hostname(parts.hostname)
             or port is not None and not 0 < port < 65536
+            or parts.username is not None
+            or parts.password is not None
             or "?" in normalized_url
             or "#" in normalized_url
         ):
